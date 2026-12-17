@@ -202,6 +202,55 @@ To make someone else an admin too:
 docker compose exec lore lore admin grant person@example.com
 ```
 
+### Sign-in with your own identity provider (OpenID Connect)
+
+If you run an OpenID Connect provider (Authentik, Keycloak, Pocket ID,
+Authelia, ...), people can sign in to LORE through it instead of a LORE
+password.
+
+1. At the provider, create a client (application) for LORE with this redirect
+   address: `<LORE_BASE_URL>/auth/oidc/callback`, for example
+   `https://lore.example.com/auth/oidc/callback`. LORE uses the authorization
+   code flow with PKCE.
+2. In `.env`, set the three values the provider gives you:
+
+   ```bash
+   LORE_OIDC_ISSUER=https://id.example.com
+   LORE_OIDC_CLIENT_ID=...
+   LORE_OIDC_CLIENT_SECRET=...
+   LORE_OIDC_NAME=Pocket ID      # the button reads "Continue with Pocket ID"
+   ```
+
+3. Run `docker compose up -d`. The sign-in page now shows the button above the
+   password form.
+
+The issuer must be an `https://` address, and LORE must be able to reach it.
+The provider must report the person's email as verified (`email_verified`);
+LORE refuses a sign-in without that, because the email is what links a
+sign-in to an account.
+
+**Who gets an account.** By default nothing changes: you still add each person
+in **Admin → People**, and their first sign-in through the provider is linked
+to the LORE account with the same email. An existing account keeps its
+library. To skip that step:
+
+```bash
+LORE_OIDC_AUTO_CREATE=1                  # an account at the first sign-in
+LORE_OIDC_ALLOWED_GROUPS=family,friends  # ...for members of these groups only
+LORE_OIDC_SCOPES=openid email profile groups
+```
+
+With `LORE_OIDC_AUTO_CREATE=1` and no group limit, **everyone your provider
+knows can make an account**, so set `LORE_OIDC_ALLOWED_GROUPS` or limit the
+client at the provider. The group limit is checked at every sign-in: someone
+you take out of the group cannot sign in again, though a session that is
+already open lasts until it ends (disable the account in **Admin** to end it
+now). Groups are read from the `groups` claim; `LORE_OIDC_GROUPS_CLAIM`
+changes its name. New accounts are ordinary users; make an admin as below.
+
+Passwords keep working next to this, so you can still get in when the
+provider is down. Setup (the first admin) always uses the setup code.
+
 ## Reading progress from KOReader
 
 Each person can point LORE at their KOSync server in **Settings → Reading →
@@ -344,6 +393,12 @@ All optional; see [`.env.example`](../.env.example) for the full list.
 | `LORE_ALLOWED_HOSTS` | (none) | Extra host names to answer, comma-separated; `*` for any. |
 | `LORE_COOKIE_SECURE` | from `LORE_BASE_URL` | Force Secure cookies on (`1`) or off (`0`). |
 | `LORE_TRUST_PROXY` | `0` | `1` behind your own reverse proxy. |
+| `LORE_OIDC_ISSUER`, `LORE_OIDC_CLIENT_ID`, `LORE_OIDC_CLIENT_SECRET` | (none) | Sign-in through your own OpenID Connect provider; all three turn it on. See [Adding people](#sign-in-with-your-own-identity-provider-openid-connect). |
+| `LORE_OIDC_NAME` | `Single sign-on` | The provider's name on the sign-in button. |
+| `LORE_OIDC_SCOPES` | `openid email profile` | The scopes LORE asks for. |
+| `LORE_OIDC_AUTO_CREATE` | `0` | `1` makes an account at someone's first sign-in through the provider. |
+| `LORE_OIDC_ALLOWED_GROUPS` | (none) | Only members of these groups (comma-separated) may sign in through the provider. |
+| `LORE_OIDC_GROUPS_CLAIM` | `groups` | The claim that lists a person's groups. |
 | `LORE_OLLAMA_HOST` | `http://ollama:11434` | Your own Ollama instead of the bundled one. |
 | `LORE_KOSYNC_TRUST_SELF_SIGNED` | (off) | `1` to reach a KOReader sync server with a self-signed certificate (the official `koreader/kosync` image). |
 | `LORE_EMBED_BASE_URL` | (none) | Embed through an OpenAI-compatible server's `/v1` (llama.cpp, vLLM, LiteLLM, a gateway) instead of Ollama. Any OpenAI-compatible embedding server works: LORE normalizes every vector itself, so it does not matter whether the server does (`lore doctor` says which). Its model must return 768 dimensions when asked. Set it before adding books: vectors from two models do not compare. |
