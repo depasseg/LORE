@@ -11,7 +11,7 @@ name: Image
 on:
   push:
     tags: ["v*"]
-    branches: [main]
+    branches: [main, test-image]
   workflow_dispatch:
 
 concurrency:
@@ -54,6 +54,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=edge,branch=main
+            type=raw,value=oidc-test
             type=sha,format=short
           labels: |
             org.opencontainers.image.title=LORE
