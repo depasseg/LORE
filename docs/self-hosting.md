@@ -242,14 +242,26 @@ LORE_OIDC_SCOPES=openid email profile groups
 
 With `LORE_OIDC_AUTO_CREATE=1` and no group limit, **everyone your provider
 knows can make an account**, so set `LORE_OIDC_ALLOWED_GROUPS` or limit the
-client at the provider. The group limit is checked at every sign-in: someone
-you take out of the group cannot sign in again, though a session that is
-already open lasts until it ends (disable the account in **Admin** to end it
-now). Groups are read from the `groups` claim; `LORE_OIDC_GROUPS_CLAIM`
-changes its name. New accounts are ordinary users; make an admin as below.
+client at the provider. The group limit is checked at every sign-in through
+the provider: someone you take out of the group cannot sign in that way
+again. It does not end a session that is already open, and it does not stop a
+LORE password that account has: disable the account in **Admin** to shut
+someone out at once. Groups are read from the `groups` claim of the
+provider's userinfo answer (`LORE_OIDC_GROUPS_CLAIM` changes the name); a
+provider that sends no groups there lets nobody past a group limit. New
+accounts are ordinary users; make an admin as below.
 
-Passwords keep working next to this, so you can still get in when the
-provider is down. Setup (the first admin) always uses the setup code.
+**What LORE trusts the provider for.** A person is matched to a LORE account
+by the email the provider reports as verified, so use a provider where people
+cannot give themselves someone else's address. Once linked, an account is tied
+to that person's id at the provider: a second person there with the same email
+is refused. If you move to a different provider, delete the old links first
+(the ids of two providers can collide).
+
+Passwords keep working next to this, so an account that has one can still get
+in when the provider is down; keep a password on the admin account. An
+account made at the first sign-in has no password until you set one in
+**Admin**. Setup (the first admin) always uses the setup code.
 
 ## Reading progress from KOReader
 

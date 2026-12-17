@@ -695,6 +695,7 @@ export const AUTH = {
     link_invalid: "That sign-in link has expired or was already used. Ask for a new one.",
     account_disabled: "This account is not active.",
     not_allowed: "Your account there isn't allowed to use this LORE server. Ask whoever runs it.",
+    identity_conflict: "That email already belongs to a LORE account linked to a different sign-in there. Ask whoever runs this server.",
     no_account: "There's no LORE account for that sign-in yet. Ask whoever runs this server to add you.",
   } as Record<string, string>,
   waitlistTitle: "Request an invite",

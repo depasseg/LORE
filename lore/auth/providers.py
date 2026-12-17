@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import threading
+import time
 from typing import Protocol
 
 from authlib.common.errors import AuthlibBaseError
@@ -160,13 +161,15 @@ class OIDCProvider(_Base):
     """Any OpenID Connect provider, by its issuer (lore.auth.settings.OIDCClient).
 
     The endpoints are read from `<issuer>/.well-known/openid-configuration`
-    at the first sign-in and kept; a failed read is not kept, so a provider
-    that was down at start works once it is back. The profile comes from the
+    at the first sign-in and kept; a failed read is not kept (only held off
+    for RETRY_AFTER), so a provider that was down at start works once it is
+    back. The profile comes from the
     userinfo endpoint over TLS, with the access token, as for Google.
     """
 
     name = "oidc"
     _ENDPOINTS = ("authorization_endpoint", "token_endpoint", "userinfo_endpoint")
+    RETRY_AFTER = 30.0  # seconds before a failed discovery is tried again
 
     def __init__(self, config: OIDCClient, *,
                  transport: _httpx.BaseTransport | None = None) -> None:
@@ -174,6 +177,7 @@ class OIDCProvider(_Base):
                          transport=transport)
         self._config, self.scope = config, config.scopes
         self._loaded, self._lock = False, threading.Lock()
+        self._failed_at: float | None = None
 
     def __repr__(self) -> str:
         return (f"OIDCProvider(issuer={self._config.issuer!r},"
@@ -186,6 +190,11 @@ class OIDCProvider(_Base):
         with self._lock:
             if self._loaded:
                 return
+            # A provider that is down is not asked again for a while: every
+            # sign-in start would otherwise wait out the timeout in turn.
+            if self._failed_at is not None \
+                    and time.monotonic() - self._failed_at < self.RETRY_AFTER:
+                raise ProviderError("oidc discovery failed (retrying shortly)")
             issuer = self._config.issuer.rstrip("/")
             try:
                 with _httpx.Client(transport=self._transport, timeout=10.0) as http:
@@ -201,14 +210,17 @@ class OIDCProvider(_Base):
                 if not all(secure_url(meta.get(key)) for key in self._ENDPOINTS):
                     raise ValueError("missing or insecure endpoint")
             except (_httpx.HTTPError, ValueError, TypeError) as exc:
+                self._failed_at = time.monotonic()
                 raise ProviderError(
                     f"oidc discovery failed ({type(exc).__name__})") from None
             self.authorize_endpoint = meta["authorization_endpoint"]
             self.token_endpoint = meta["token_endpoint"]
             self.userinfo_endpoint = meta["userinfo_endpoint"]
+            # The secret goes in the form when the provider says it takes it
+            # there; otherwise in the Authorization header, which is the
+            # default when a provider does not say (OpenID Connect Discovery).
             methods = meta.get("token_endpoint_auth_methods_supported")
-            if isinstance(methods, list) and "client_secret_post" not in methods \
-                    and "client_secret_basic" in methods:
+            if not (isinstance(methods, list) and "client_secret_post" in methods):
                 self.token_auth_method = "client_secret_basic"
             self._loaded = True
 
@@ -226,6 +238,8 @@ class OIDCProvider(_Base):
 
     def _profile(self, client: OAuth2Client) -> Profile:
         info = _get_json(client, self.userinfo_endpoint)
+        if not isinstance(info, dict):
+            raise ValueError("userinfo is not an object")
         verified = info.get("email_verified")
         name = info.get("name") or info.get("preferred_username")
         return Profile(

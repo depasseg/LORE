@@ -22,6 +22,7 @@ ISSUER = "https://id.example.org"
 CONFIG = OIDCClient(issuer=ISSUER, client_id="cid", client_secret="csecret")
 DISCOVERY = {
     "issuer": ISSUER,
+    "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
     "authorization_endpoint": f"{ISSUER}/authorize",
     "token_endpoint": f"{ISSUER}/api/oidc/token",
     "userinfo_endpoint": f"{ISSUER}/api/oidc/userinfo",
@@ -164,7 +165,8 @@ def test_discovery_is_read_once():
     assert sum(str(r.url).endswith("/openid-configuration") for r in seen) == 1
 
 
-def test_a_failed_discovery_is_not_kept():
+def test_a_failed_discovery_is_not_kept(monkeypatch):
+    monkeypatch.setattr(OIDCProvider, "RETRY_AFTER", 0.0)
     seen, answers = [], [503, 200]
 
     def handler(request):
@@ -191,13 +193,41 @@ def test_an_unusable_discovery_document_is_refused(discovery):
     assert len(seen) == 1  # nothing was sent to an endpoint from that document
 
 
-def test_client_secret_basic_is_used_when_post_is_not_offered():
+@pytest.mark.parametrize("methods", [["client_secret_basic"], None])
+def test_the_secret_goes_in_the_header_unless_the_provider_takes_it_in_the_form(methods):
     seen = []
-    fetch(provider(seen, discovery={
-        **DISCOVERY, "token_endpoint_auth_methods_supported": ["client_secret_basic"]}))
+    discovery = {k: v for k, v in DISCOVERY.items()
+                 if k != "token_endpoint_auth_methods_supported"}
+    if methods is not None:
+        discovery["token_endpoint_auth_methods_supported"] = methods
+    fetch(provider(seen, discovery=discovery))
     token = seen[1]
     assert token.headers["authorization"].startswith("Basic ")
     assert "client_secret" not in parse_qs(token.content.decode())
+
+
+@pytest.mark.parametrize("userinfo", [["a", "list"], "a string", 7, None])
+def test_a_userinfo_answer_that_is_not_an_object_is_a_clean_failure(userinfo):
+    with pytest.raises(ProviderError):
+        fetch(provider(userinfo=userinfo))
+
+
+def test_a_provider_that_is_down_is_not_asked_again_at_once(monkeypatch):
+    seen, clock = [], [1000.0]
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(503, json={})
+    monkeypatch.setattr("lore.auth.providers.time.monotonic", lambda: clock[0])
+    prov = OIDCProvider(CONFIG, transport=httpx.MockTransport(handler))
+    for _ in range(3):
+        with pytest.raises(ProviderError):
+            prov.authorize_url(redirect_uri="https://x/cb", state="st", code_verifier="v" * 64)
+    assert len(seen) == 1
+    clock[0] += OIDCProvider.RETRY_AFTER + 1
+    with pytest.raises(ProviderError):
+        prov.authorize_url(redirect_uri="https://x/cb", state="st", code_verifier="v" * 64)
+    assert len(seen) == 2
 
 
 @pytest.mark.parametrize("flag,expected", [(False, False), ("false", False),
@@ -330,6 +360,45 @@ def test_auto_create_links_an_existing_account_by_its_verified_email(tmp_path):
         identity = db.scalars(sa.select(Identity)).one()
     assert (identity.provider, identity.provider_user_id, identity.user_id) == (
         "oidc", "s-alice", alice.id)
+
+
+def test_a_second_person_at_the_provider_with_the_same_email_is_refused(tmp_path):
+    client, sessions, fake, _ = make_env(tmp_path, auto_create=True)
+    (email, alice), = users(sessions).items()
+    fake.profile = Profile("s-alice", email, True, "Alice")
+    assert run(client).headers["location"] == "/app"
+    # Somebody else there was given (or gave themselves) alice's address.
+    fake.profile = Profile("s-mallory", email, True, "Mallory")
+    assert run(client).headers["location"] == "/signin?error=identity_conflict"
+    with sessions() as db:
+        linked = [(i.provider_user_id, i.user_id) for i in db.scalars(sa.select(Identity))]
+    assert linked == [("s-alice", alice.id)] and count(sessions, AuthSession) == 1
+    # alice herself still signs in.
+    fake.profile = Profile("s-alice", email, True, "Alice")
+    assert run(client).headers["location"] == "/app"
+
+
+def test_the_same_email_at_another_provider_is_still_one_account(tmp_path):
+    client, sessions, fake, google = make_env(tmp_path)
+    (email, alice), = users(sessions).items()
+    fake.profile = Profile("s-alice", email, True, "Alice")
+    google.profile = Profile("g-alice", email, True, "Alice")
+    assert run(client).headers["location"] == "/app"
+    assert run(client, "google").headers["location"] == "/app"
+    assert count(sessions, Identity) == 2 and set(users(sessions)) == {email}
+
+
+def test_the_real_provider_being_down_fails_start_and_callback_cleanly(tmp_path):
+    root = LoreConfig(data_dir=tmp_path / "root")
+    sessions, _ = central_sessions(tmp_path, users=("alice",))
+    real = OIDCProvider(CONFIG, transport=httpx.MockTransport(
+        lambda request: httpx.Response(503, json={})))
+    app = make_app(root, sessions, providers={"oidc": real},
+                   auth=make_settings(oidc=CONFIG))
+    client = TestClient(app, base_url=BASE_URL, follow_redirects=False)
+    r = client.get("/auth/oidc/start")
+    assert r.status_code == 303 and r.headers["location"] == "/signin?error=oauth_failed"
+    assert count(sessions, AuthSession) == 0
 
 
 def test_auto_create_is_for_oidc_only(tmp_path):

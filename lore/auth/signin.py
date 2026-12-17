@@ -42,7 +42,8 @@ _FLOW_SALT = "lore.oauth-flow"
 _MAGIC_SALT = "lore.magic-link"
 OIDC = "oidc"  # the generic OpenID Connect provider's name (lore.auth.providers)
 _SIGNIN_ERRORS = {"oauth_failed", "oauth_denied", "email_unverified", "link_invalid",
-                  "account_disabled", "not_allowed", "no_account"}
+                  "account_disabled", "not_allowed", "no_account",
+                  "identity_conflict"}
 
 
 class EmailBody(BaseModel):
@@ -205,6 +206,10 @@ def build_signin_router(ctx: AuthContext) -> APIRouter:
             if result.outcome is Outcome.OK:
                 return finish(request, db, result.user_id)
             db.rollback()
+        if result.outcome is Outcome.CONFLICT:
+            log.warning("oauth: %s sign-in refused, the email's account is linked to"
+                        " another id at that provider", provider)
+            return fail("identity_conflict")
         if result.outcome is Outcome.NEEDS_INVITE:
             # A self-hosted server has no waitlist: the admin adds people.
             return fail("no_account") if settings.selfhost else waitlist()
